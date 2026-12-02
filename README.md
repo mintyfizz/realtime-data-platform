@@ -17,6 +17,7 @@ End-to-end data pipeline using Kafka, Airflow, Spark Structured Streaming, and C
 - `requirements/airflow.txt` — Python deps installed in Airflow containers
 - `requirements/local.txt` — Python deps for local scripts
 - `scripts/entrypoint.sh` — Airflow bootstrap script
+- `tests/` — pytest unit tests (run in CI by `.github/workflows/tests.yml`)
 - `RUN_INSTRUCTIONS.md` — detailed setup/run/troubleshooting
 
 ## Quick start
@@ -65,6 +66,17 @@ python producers/kafka_producer.py
 ```bash
 docker compose exec cassandra_db cqlsh -e "SELECT COUNT(*) FROM spark_streams.created_users;"
 ```
+
+## Running tests
+
+Unit tests in `tests/` cover the API helpers in the Airflow DAG (`get_data`, `format_data`). Airflow is stubbed and HTTP calls are mocked, so no running infrastructure is needed:
+
+```bash
+pip install requests pytest
+python -m pytest -v tests
+```
+
+The same tests run on every push and pull request via GitHub Actions (`.github/workflows/tests.yml`).
 
 ## Notes
 

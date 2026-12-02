@@ -1,0 +1,27 @@
+name: tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      # The unit tests stub out Airflow and mock HTTP calls, so only
+      # requests and pytest are needed (no Kafka, Spark or Cassandra).
+      - name: Install test dependencies
+        run: pip install "requests>=2.31.0" "pytest>=8.0"
+
+      - name: Run tests
+        run: python -m pytest -v tests
