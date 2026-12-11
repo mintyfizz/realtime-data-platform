@@ -94,3 +94,61 @@ def test_format_data_flattens_user(dag_module):
         "phone": "000-000",
         "picture": "https://example.com/ada.jpg",
     }
+
+
+class _FakeClock:
+    """Stand-in for the DAG module's `time`: each time() call advances 30s."""
+
+    def __init__(self, step=30):
+        self.now = 0
+        self.step = step
+        self.sleep = mock.Mock()
+
+    def time(self):
+        current = self.now
+        self.now += self.step
+        return current
+
+
+@pytest.fixture
+def fake_kafka():
+    producer = mock.MagicMock()
+    kafka = types.ModuleType("kafka")
+    kafka.KafkaProducer = mock.MagicMock(return_value=producer)
+    with mock.patch.dict(sys.modules, {"kafka": kafka}):
+        yield kafka, producer
+
+
+def test_stream_data_sends_formatted_users_until_window_ends(dag_module, fake_kafka):
+    import json
+
+    kafka, producer = fake_kafka
+    clock = _FakeClock()
+    with mock.patch.object(dag_module, "time", clock), \
+            mock.patch.object(dag_module, "get_data", return_value=SAMPLE_USER):
+        dag_module.stream_data()
+
+    kafka.KafkaProducer.assert_called_once_with(
+        bootstrap_servers=dag_module.KAFKA_BOOTSTRAP_SERVERS, max_block_ms=5000
+    )
+    # Deadline is 60s; clock reads 30s and 60s inside the window, 90s ends it.
+    assert producer.send.call_count == 2
+    topic, payload = producer.send.call_args.args
+    assert topic == dag_module.KAFKA_TOPIC
+    assert json.loads(payload) == dag_module.format_data(SAMPLE_USER)
+    clock.sleep.assert_not_called()
+    producer.flush.assert_called_once()
+
+
+def test_stream_data_backs_off_after_errors_and_still_flushes(dag_module, fake_kafka):
+    import requests
+
+    _, producer = fake_kafka
+    clock = _FakeClock()
+    with mock.patch.object(dag_module, "time", clock), \
+            mock.patch.object(dag_module, "get_data", side_effect=requests.ConnectionError("down")):
+        dag_module.stream_data()
+
+    producer.send.assert_not_called()
+    assert clock.sleep.call_args_list == [mock.call(dag_module.ERROR_BACKOFF_SECONDS)] * 2
+    producer.flush.assert_called_once()

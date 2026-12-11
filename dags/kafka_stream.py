@@ -1,4 +1,8 @@
+import json
+import logging
+import time
 from datetime import datetime
+
 from airflow import DAG 
 from airflow.operators.python import PythonOperator #this operator allows us to execute Python functions in our DAG
 
@@ -10,6 +14,12 @@ default_args = {
 
 API_URL = 'https://randomuser.me/api/'
 API_TIMEOUT_SECONDS = 10
+KAFKA_BOOTSTRAP_SERVERS = 'broker:29092'
+KAFKA_TOPIC = 'user_data'
+STREAM_DURATION_SECONDS = 60
+# Pause after a failed fetch/send so an API or broker outage doesn't turn the
+# streaming window into a tight retry loop that floods the API and the logs.
+ERROR_BACKOFF_SECONDS = 1
 
 
 def get_data():
@@ -54,32 +64,31 @@ def format_data(res):
     
 
 
-def stream_data(): 
-    import json
-    from kafka import KafkaProducer
-    import logging
-    import time
+def stream_data():
+    """Stream formatted random users to Kafka for STREAM_DURATION_SECONDS.
 
-    producer = KafkaProducer(bootstrap_servers='broker:29092', max_block_ms=5000)
-    curr_time = time.time()
-    
-    while True:
-        if time.time() > curr_time +60: #1minute
-            break
+    A failed fetch or send is logged and skipped, followed by a short
+    backoff, so one bad record doesn't end the run and an outage doesn't
+    cause a burst of immediate retries.
+    """
+    from kafka import KafkaProducer
+
+    producer = KafkaProducer(bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS, max_block_ms=5000)
+    deadline = time.time() + STREAM_DURATION_SECONDS
+
+    while time.time() <= deadline:
         try:
-            res = get_data()
-            res = format_data(res)
-            producer.send('user_data', json.dumps(res).encode('utf-8'))
+            res = format_data(get_data())
+            producer.send(KAFKA_TOPIC, json.dumps(res).encode('utf-8'))
         except Exception as e:
             logging.error(f"Error sending message to Kafka: {e}")
-            continue
+            time.sleep(ERROR_BACKOFF_SECONDS)
 
     try:
         producer.flush()
     except Exception as e:
         logging.error(f"Error flushing Kafka producer: {e}")
 
-    
 
 with DAG('user_automation',
         default_args=default_args, #default arguments for the DAG
